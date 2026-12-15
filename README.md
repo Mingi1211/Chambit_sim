@@ -9,6 +9,22 @@ Ubuntu 24.04 / ROS 2 Jazzy / Gazebo Harmonic / Docker 기준.
 
 ---
 
+## 0. 최신 상태 (12/16) — 팀원 질문 답변
+
+**최종 코드·보고는 브랜치 [`mingi/final-1124`](https://github.com/Mingi1211/Chambit_sim/tree/mingi/final-1124)** (main보다 앞선 커밋만 있음, 충돌 없음). 현대 베이스 노드 수정이 들어 있어 공유 후 main에 합칠 예정.
+- 발표자료 장별 코드 대응: [docs/1124_final/발표자료_코드_대응.md](https://github.com/Mingi1211/Chambit_sim/blob/mingi/final-1124/docs/1124_final/발표자료_코드_대응.md)
+- 최종 보고·검증표: [보고_최종재측정_1124.md](https://github.com/Mingi1211/Chambit_sim/blob/mingi/final-1124/docs/1124_final/보고_최종재측정_1124.md), [final_check.md](https://github.com/Mingi1211/Chambit_sim/blob/mingi/final-1124/docs/1124_final/final_check.md)
+- 베이스 오차 → 강성 재설계 안내: [HANDOFF_베이스오차_강성재설계.md](https://github.com/Mingi1211/Chambit_sim/blob/mingi/final-1124/docs/1124_final/HANDOFF_베이스오차_강성재설계.md)
+- 그림·GIF·영상 만드는 방법: [mingi_control/viz/README.md](https://github.com/Mingi1211/Chambit_sim/blob/mingi/final-1124/mingi_control/viz/README.md), 재생성 스크립트 [make_report_media.bash](https://github.com/Mingi1211/Chambit_sim/blob/mingi/final-1124/mingi_control/viz/make_report_media.bash)
+
+| 질문 | 답 |
+|---|---|
+| 마찰 보상 유무 비교는 Gazebo에 마찰을 구현한 상태에서 했나? | **예.** 모든 런에서 Gazebo 관절에 실측 마찰(쿨롱 + 점성)이 들어가 있음 (`robots.yaml` `joint_friction` → `simulation.py`가 URDF `<dynamics friction damping>`으로 → DART). 비교는 **제어기 쪽 보상(`impedance_node.py` `fric_ff`)만 켜고 끈 것** (최종 강성에서 보상 없음 M1 ~ M3 vs 있음 L 7회) |
+| 강성에 따른 비교(K_F 40 vs 500)도 같은 상태에서 했나? | **예.** 플랜트 마찰 있음 + 보상 있음 + 같은 베이스 설정(옆 이탈 0.0575 m)에서 팔로워 강성만 바꿈 (L vs P, 리더는 둘 다 531 / 180 / 837) |
+| 베이스 오차 지령 코드를 건드렸나? | **지령 생성(`base_curve.py` `CurveProfile`, 옆 이탈 모양·크기)은 그대로.** 바꾼 것은 ① 정렬 완료 판정(차체 속도 → 조향 관절 각) ② 켰을 때 지령 위에 진행 방향 위치 보정(MR 11.17) ③ 기록 필드. **전부 파라미터이고 기본값 = 기존 동작** (켜는 파일 `mingi_control/stiffness/run/base_fix_s00575.yaml`, `side_offset`도 여기서 0.0575로 덮어씀). 단위 테스트 102개 통과. 자세히는 [BASE_FIX_현대공유.md](https://github.com/Mingi1211/Chambit_sim/blob/mingi/final-1124/docs/1124_final/BASE_FIX_현대공유.md) |
+
+---
+
 ## 1. 따라하기
 
 ### 1-1. 처음 한 번: 설치
