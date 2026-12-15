@@ -11,7 +11,7 @@ Ubuntu 24.04 / ROS 2 Jazzy / Gazebo Harmonic / Docker 기준.
 
 ## 0. 최신 상태 (12/16) — 팀원 질문 답변
 
-**최종 코드·보고는 브랜치 [`mingi/final-1124`](https://github.com/Mingi1211/Chambit_sim/tree/mingi/final-1124)** (main보다 앞선 커밋만 있음, 충돌 없음). 현대 베이스 노드 수정이 들어 있어 공유 후 main에 합칠 예정.
+**최종 코드·보고는 브랜치 [`mingi/final-1124`](https://github.com/Mingi1211/Chambit_sim/tree/mingi/final-1124)** (main의 커밋을 모두 포함, 충돌 없음). 현대 베이스 노드 수정이 들어 있어 공유 후 main에 합칠 예정.
 - 발표자료 장별 코드 대응: [docs/1124_final/발표자료_코드_대응.md](https://github.com/Mingi1211/Chambit_sim/blob/mingi/final-1124/docs/1124_final/발표자료_코드_대응.md)
 - 최종 보고·검증표: [보고_최종재측정_1124.md](https://github.com/Mingi1211/Chambit_sim/blob/mingi/final-1124/docs/1124_final/보고_최종재측정_1124.md), [final_check.md](https://github.com/Mingi1211/Chambit_sim/blob/mingi/final-1124/docs/1124_final/final_check.md)
 - 베이스 오차 → 강성 재설계 안내: [HANDOFF_베이스오차_강성재설계.md](https://github.com/Mingi1211/Chambit_sim/blob/mingi/final-1124/docs/1124_final/HANDOFF_베이스오차_강성재설계.md)
@@ -22,6 +22,52 @@ Ubuntu 24.04 / ROS 2 Jazzy / Gazebo Harmonic / Docker 기준.
 | 마찰 보상 유무 비교는 Gazebo에 마찰을 구현한 상태에서 했나? | **예.** 모든 런에서 Gazebo 관절에 실측 마찰(쿨롱 + 점성)이 들어가 있음 (`robots.yaml` `joint_friction` → `simulation.py`가 URDF `<dynamics friction damping>`으로 → DART). 비교는 **제어기 쪽 보상(`impedance_node.py` `fric_ff`)만 켜고 끈 것** (최종 강성에서 보상 없음 M1 ~ M3 vs 있음 L 7회) |
 | 강성에 따른 비교(K_F 40 vs 500)도 같은 상태에서 했나? | **예.** 플랜트 마찰 있음 + 보상 있음 + 같은 베이스 설정(옆 이탈 0.0575 m)에서 팔로워 강성만 바꿈 (L vs P, 리더는 둘 다 531 / 180 / 837) |
 | 베이스 오차 지령 코드를 건드렸나? | **지령 생성(`base_curve.py` `CurveProfile`, 옆 이탈 모양·크기)은 그대로.** 바꾼 것은 ① 정렬 완료 판정(차체 속도 → 조향 관절 각) ② 켰을 때 지령 위에 진행 방향 위치 보정(MR 11.17) ③ 기록 필드. **전부 파라미터이고 기본값 = 기존 동작** (켜는 파일 `mingi_control/stiffness/run/base_fix_s00575.yaml`, `side_offset`도 여기서 0.0575로 덮어씀). 단위 테스트 102개 통과. 자세히는 [BASE_FIX_현대공유.md](https://github.com/Mingi1211/Chambit_sim/blob/mingi/final-1124/docs/1124_final/BASE_FIX_현대공유.md) |
+
+
+### 0.1 이어받는 사람 (사람·Codex·Claude 공통) — 이 절만 읽고 시작
+**1) 코드 받기 — main이 아니라 브랜치에서 시작**
+```bash
+git clone --recurse-submodules git@github.com:Mingi1211/Chambit_sim.git ~/Desktop/Chambit_Sim
+cd ~/Desktop/Chambit_Sim && git checkout mingi/final-1124
+```
+main에는 11/23까지의 코드만 있음. 아래 파일 경로는 전부 `mingi/final-1124` 기준. 설치·빌드·실행 환경은 아래 1장과 같음.
+
+**2) 원본 데이터 (필요할 때만)** — 저장소에 없음. 김민기 Google Drive `실물테스트_1108/최종_재측정_1124/원본데이터_전체_1216/` (조각 54개 + `00_풀기_안내.txt`, 권한은 김민기에게 요청). 풀어서 나온 `real_logs/`를 저장소 최상위에 두면 `mingi_control/viz/make_report_media.bash`로 보고서 표·그림·영상이 다시 만들어짐. 영상·그림만 필요하면 같은 폴더의 `영상_그림_자료/`.
+
+**3) 현재 확정 상태 (11/25, 시뮬)**
+| 항목 | 값 | 근거 |
+|---|---|---|
+| 리더 강성 (x, y, z) | 531, 180, 837 N/m | MR 하한 K_L ≥ F_dist / e_allow (`mingi_control/stiffness/k_window.py` ④) |
+| 팔로워 강성 | 40, 40, 837 N/m | 상한 K_F ≤ 461 (손잡이 마찰 원뿔 36.4 N, MR 12.2.1), 하한 없음 |
+| 마찰 보상 | `fric_ff:=true fric_src:=both` | 계획 속도(MR 11.32) + 측정 속도(MR 11.65) |
+| 베이스 | `mingi_control/stiffness/run/base_fix_s00575.yaml` (옆 이탈 0.0575 m, 정렬 판정·진행 방향 보정 켬) | 출발 시각 차 0 s, 36/36 합격 |
+| 결과 | 손별 수평 내력 ≤ 28.9 N, 리더 오차 ≤ 20 mm, 낙하 없는 런은 내려놓기 모두 성공 | `docs/1124_final/final_check.md` |
+| 한계 | 파지 멈춤 각 불량(모서리 접촉)이면 주행 중 낙하 가능 (최종 설계 7회 중 2회) | `docs/1124_final/보고_최종재측정_1124.md` 8장 |
+
+**4) 파일 지도**
+| 하는 일 | 파일 |
+|---|---|
+| 접근·파지 → 토크 전환 | `mingi_control/grasp_sequence.py` |
+| 들기 → 주행 → 내려놓기 → 팔 빼기, 리더/팔로워 강성 전달 | `mingi_control/transport_scenario.py` |
+| 임피던스 + 중력·영공간·무게·마찰 보상 토크 | `mingi_control/impedance_node.py` (`on_state`) |
+| 베이스 (현대 코드 + 추가 파라미터) | `src/coop_carry_bringup/coop_carry_bringup/base_move_node.py`, `base_move_curve_node.py`, `base_curve.py` |
+| Gazebo 관절 마찰 | `src/coop_carry_bringup/config/robots.yaml` `joint_friction` → `simulation.py` |
+| 강성 계산 (MR 부등식) | `mingi_control/stiffness/k_window.py` |
+| 시뮬 1회 실행·묶음 실행 | `mingi_control/stiffness/run/run1.bash`, `queue.bash` (사용법은 파일 머리 주석) |
+| 검증표·분석 | `mingi_control/stiffness/final_check.py`, `curve_analysis.py`, `follower_stretch.py` |
+| 손 힘·내력 시각화, 그림·영상 | `mingi_control/viz/` (README에 방법 정리) |
+| 발표자료 ↔ 코드 | `docs/1124_final/발표자료_코드_대응.md` |
+
+**5) 지켜야 할 것**
+- 강성·허용값의 근거는 **Modern Robotics 식만** (문서의 15 N, 이산화 조건 ρ < 1은 MR에 없어 쓰지 않음). 리더는 위치를 지키는 쪽(힘이 주어지고 오차 제한 → 하한), 팔로워는 따라가는 쪽(변위가 주어지고 힘 제한 → 상한).
+- 현대 베이스 코드 변경은 **파라미터로만, 기본값 = 기존 동작** 유지.
+- 시뮬은 실시간의 3 ~ 13 % → 런당 6 ~ 15분. 프로세스는 `pkill` 말고 PID로 종료, 주행 중 `/robotN/cmd_vel` echo·구독 금지(현대 노드가 구독자 수 검사 → FAULT). 현대 노드 피드백 시간 초과가 벽시계 기준이라 시뮬이 느려지면 FAULT 날 수 있음(다시 돌리면 됨).
+
+**6) 다음 할 일 — 베이스 지령 추종 오차 최적화 → 강성 재설계** (상세 [HANDOFF_베이스오차_강성재설계.md](https://github.com/Mingi1211/Chambit_sim/blob/mingi/final-1124/docs/1124_final/HANDOFF_베이스오차_강성재설계.md))
+- 두 베이스 간 오차 Δ(최대 65 mm)는 대부분 **일부러 준 옆 이탈 지령 57.5 mm**. 지령 대비 추종 오차는 −6 ~ +15 mm.
+- Δ를 줄이면 팔로워 **상한**이 올라감(팔로워 값 40은 이미 하한 없음). 리더 하한은 베이스 최종 위치 오차가 19 → 0 mm가 돼도 x 531 → 464 (약 13 %)만 내려감 — 리더 외란 69.6 N 중 67 N이 손끝 정지 마찰(보상 0 최악 가정)이기 때문.
+- 다시 계산: `cd mingi_control/stiffness && python3 k_window.py --urdf ../../docs/1124_final/robot_description.urdf --delta <Δx> <Δy> --F_s 6.0 4.7 --base_final <최종 오차>` (단위 m, N)
+- 새 강성 검증: `run1.bash`로 돌리고 `final_check.py`로 같은 기준(손별 수평 내력 ≤ 36.4 N, 리더 오차 ≤ e_allow, 놓을 때 낙하 ≤ 10 mm) 비교.
 
 ---
 
