@@ -18,7 +18,7 @@
 
 ## 실행
 ```bash
-python3 k_window.py --urdf ../../real_logs/robot_description.urdf --delta 0.206 0.764 --F_res 6.2 4.4
+python3 k_window.py --urdf ../../docs/1124_final/robot_description.urdf --delta 0.0650 0.0017 --F_s 6.0 4.7 --base_final 0.019   # 11/24 최종 입력 (docs/1124_final)
 python3 curve_analysis.py --dir ../../real_logs/1123_curve_trials --tags b1_K40_off f_K40_on o2_opt_on
 python3 plot_curve.py base --tags b1_K40_off b2_K40_off b3_K40_off b4_K40_off b5_K40_off --out base_error_5runs.png
 python3 summary_plot.py
