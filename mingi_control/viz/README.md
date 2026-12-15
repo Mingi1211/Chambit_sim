@@ -49,7 +49,7 @@ bash mingi_control/viz/run_viz.bash
 | 강성 계산 `k_window.txt` | `../stiffness/k_window.py` | 손끝 마찰 → 마찰 원뿔 → 팔로워 상한 → 리더 하한 (MR 식) |
 | 베이스 수정 전·후 그림 | `../stiffness/plot_curve.py base` | 두 베이스 Gazebo 자세(`_base.csv`)로 패턴 시뮬 시간 대비 Δx·Δy, 출발 시각 |
 | 손 내력 비교 그림 | `../stiffness/plot_curve.py force` | `/coop/hand_state` 4손 내력 중앙값의 1 s 이동 중앙값, 회색 = 주행 구간 |
-| 떨림 스펙트럼 | `../stiffness/hand_spectrum.py` | F/T 원신호 σ(MAD = 1.4826·MAD), 10σ 넘는 스파이크 비율 |
+| 떨림 스펙트럼 | `../stiffness/hand_spectrum.py` | F/T 원신호의 떨림 σ = 1.4826·MAD, 10σ 넘는 스파이크 비율 |
 | 비교 GIF (`gif_final_*.gif` 등) | `compare_gif.py` | 위: 두 런의 RViz 녹화(`hand_wrench_rec.rviz`, 파랑 = 손 힘, 빨강 = 내력) 나란히, 아래: 같은 시뮬 시각의 손 내력 그래프. 시간축은 베이스 패턴의 시뮬 시간으로 맞춤 |
 | Gazebo 주행 구간 클립 (`gazebo_*.mp4/.gif`) | ffmpeg (`make_report_media.bash` `gz_clip`) | 주행 구간만 녹화된 `_raw.mp4`를 20 s로 압축, 제목 자막(drawtext), GIF는 팔레트 96색 |
 | 풀 구현 영상 (`final_full_*.mp4`, `final_curve_drive_*.mp4`) | `full_video.py` | 아래 |
