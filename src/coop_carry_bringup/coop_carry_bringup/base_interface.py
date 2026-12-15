@@ -1,6 +1,7 @@
 """시퀀스와 구동 연결을 분리한다. mock 모드는 실제 구동 토픽을 만들지 않는다."""
 
-from dataclasses import dataclass
+from collections import deque
+from dataclasses import dataclass, replace
 import math
 import time
 
@@ -39,6 +40,7 @@ class BaseFeedback:
         0.0  # [김민기] 월드 기준 차체 속도 (정렬 판정용, 차체 좌표 twist를 yaw로 회전)
     )
     vy: float = 0.0
+    wz: float = 0.0
     angular_speed: float = 0.0
     wheel_speed: float = 0.0
     received: float = 0.0
@@ -56,11 +58,16 @@ class MockBaseInterface:
         self.states = {robot: BaseFeedback() for robot in ROBOTS}
         self.velocities = {robot: (0.0, 0.0) for robot in ROBOTS}
         self.settings = settings
+        self.rates = dict.fromkeys(ROBOTS, 0.)
 
     def update(self, dt):
         now = time.monotonic()
         for robot, state in self.states.items():
             vx, vy = self.velocities[robot]
+            state.vx, state.vy = vx, vy
+            state.wz = self.rates[robot]
+            state.angular_speed = abs(state.wz)
+            state.yaw += state.wz * dt
             state.x += vx * dt
             state.y += vy * dt
             state.linear_speed = math.hypot(vx, vy)
@@ -78,7 +85,13 @@ class MockBaseInterface:
         """로봇별 월드 속도를 가상 피드백에 적용한다. 실제 토픽은 만들지 않는다."""
         self.velocities = {robot: tuple(velocities[robot]) for robot in ROBOTS}
 
+    def command_twists(self, commands, yaws):
+        for robot, (vx, vy, wz) in zip(ROBOTS, commands):
+            self.velocities[robot] = (float(vx), float(vy))
+            self.rates[robot] = float(wz)
+
     def stop(self):
+        self.rates = dict.fromkeys(ROBOTS, 0.)
         self.command(0.0, 0.0, {})
 
 
@@ -89,6 +102,7 @@ class SwerveBaseInterface:
         self.node = node
         self.settings = settings
         self.states = {robot: BaseFeedback() for robot in ROBOTS}
+        self.history = {robot: deque(maxlen=12) for robot in ROBOTS}
         self.publishers = {
             robot: node.create_publisher(Twist, f"/{robot}/cmd_vel", 1)
             for robot in ROBOTS
@@ -169,7 +183,10 @@ class SwerveBaseInterface:
             si * values[7] + c * values[8],
         )
         state.angular_speed = math.sqrt(sum(value**2 for value in values[10:13]))
+        state.wz = twist.angular.z
         state.stamp, state.received = stamp, time.monotonic()
+        if hasattr(self, "history"):
+            self.history[robot].append(replace(state))
 
     def on_joints(self, robot, msg):
         state = self.states[robot]
@@ -290,6 +307,13 @@ class SwerveBaseInterface:
             )
             message.angular.z = 0.0
             publisher.publish(message)
+
+    def command_twists(self, commands, yaws):
+        for robot, (vx, vy, wz) in zip(ROBOTS, commands):
+            msg = Twist()
+            msg.linear.x, msg.linear.y = map(float, world_to_body(vx, vy, yaws[robot]))
+            msg.angular.z = float(wz)
+            self.publishers[robot].publish(msg)
 
     def stop(self):
         for publisher in self.publishers.values():

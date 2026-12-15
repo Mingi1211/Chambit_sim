@@ -1,0 +1,25 @@
+carry_base_move:
+  ros__parameters:
+    align_mode: steering
+    align_tol: 0.02
+    align_hold: 0.2
+    start_floor: true
+    center_gain: 1.0
+    relative_gain: 1.0
+    center_yaw_gain: 1.0
+    relative_yaw_gain: 1.0
+    max_yaw_rate: 0.35
+    max_acceleration: 0.5
+    max_yaw_acceleration: 0.5
+    position_tolerance: 0.01
+    relative_tolerance: 0.01
+    yaw_tolerance: 0.01745
+    relative_yaw_tolerance: 0.01745
+    correction_timeout: 8.0
+    max_pair_age: 0.12
+    direction_limit: 0.065
+    # Default: delta XY from direction and distance. To specify a world midpoint set true.
+    absolute_center: false
+    goal_x: 0.0
+    goal_y: 2.0
+    target_yaw_delta: 0.0

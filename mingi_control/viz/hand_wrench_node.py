@@ -16,6 +16,7 @@
   /coop/hand_markers         MarkerArray (손 힘 = 파랑, 내력 = 빨강, 숫자)
 사용: 깨끗한 셸 + scripts/environment.bash → python3 hand_wrench_node.py
 """
+import csv
 import math
 import xml.etree.ElementTree as ET
 
@@ -91,6 +92,15 @@ class HandWrench(Node):
         super().__init__('hand_wrench')
         qos = QoSProfile(depth=1, durability=DurabilityPolicy.TRANSIENT_LOCAL, reliability=ReliabilityPolicy.RELIABLE)
         self.rob, self.ft = {}, {}
+        # Optional raw experiment telemetry. /coop/hand_state has no header.
+        self.joints = {}
+        path = self.declare_parameter('sample_path', '').value
+        self.samples = open(path, 'x', buffering=1) if path else None
+        if self.samples:
+            self.csv = csv.writer(self.samples)
+            self.csv.writerow([f'ft{i}' for i in range(4)] + ['js1', 'js2']
+                              + [f'w{i}' for i in range(24)] + [f'f{i}' for i in range(12)]
+                              + [f'q{i}' for i in range(28)])
         self.tfb = Buffer(); TransformListener(self.tfb, self)
         self.pub_w, self.pub_state = {}, self.create_publisher(Float64MultiArray, '/coop/hand_state', 10)
         self.pub_mk = self.create_publisher(MarkerArray, '/coop/hand_markers', 10)
@@ -111,6 +121,8 @@ class HandWrench(Node):
     def on_js(self, r, msg):
         if r in self.rob:
             self.rob[r].set_joints(msg)
+            if self.samples:
+                self.joints[r] = msg
 
     def step(self):
         if len(self.ft) < 4 or len(self.rob) < 2:
@@ -147,6 +159,14 @@ class HandWrench(Node):
         msg = Float64MultiArray()
         msg.data = [float(x) for x in np.r_[h, f_int.reshape(-1), np.linalg.norm(f_int, axis=1)]]
         self.pub_state.publish(msg)
+        if self.samples and len(self.joints) == 2:
+            sources = [self.ft[r, s] for r in ROBOTS for s in SIDES] + [self.joints[r] for r in ROBOTS]
+            stamps = [m.header.stamp.sec + m.header.stamp.nanosec * 1e-9 for m in sources]
+            angles = []
+            for r in ROBOTS:
+                values = {k.split('::')[-1]: v for k, v in zip(self.joints[r].name, self.joints[r].position)}
+                angles.extend(values.get(f'arm_{s}_joint{i}', math.nan) for s in SIDES for i in range(1, 8))
+            self.csv.writerow(stamps + list(msg.data[:36]) + angles)
         cur = np.hstack([H[:, :3], f_int])
         a = 0.02 / TAU_VIEW                                    # 지수 평균 (표시용)
         self.view = cur if self.view is None else (1 - a) * self.view + a * cur
@@ -190,6 +210,8 @@ def main():
         rclpy.spin(n)
     except (KeyboardInterrupt, rclpy.executors.ExternalShutdownException):
         pass
+    if n.samples:
+        n.samples.close()
     n.destroy_node()
     rclpy.try_shutdown()
 

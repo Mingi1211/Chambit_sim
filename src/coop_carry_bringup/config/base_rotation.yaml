@@ -1,0 +1,5 @@
+carry_base_move:
+  ros__parameters:
+    distance: 0.0
+    duration: 10.0
+    target_yaw_delta: 0.2617993877991494  # +15 deg about midpoint

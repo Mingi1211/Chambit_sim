@@ -1,0 +1,6 @@
+# Override only the image so local builds never replace internship-coop:dev.
+services:
+  router: {image: carry1215:sim}
+  gazebo: {image: carry1215:sim}
+  robot1: {image: carry1215:sim}
+  robot2: {image: carry1215:sim}

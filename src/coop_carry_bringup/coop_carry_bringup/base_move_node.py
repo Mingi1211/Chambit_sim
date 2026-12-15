@@ -47,6 +47,8 @@ class BaseMoveNode(Node):
                 for item in fields(defaults)
             }
         )
+        if self.settings.target_yaw_delta and not getattr(self, "supports_rotation", False):
+            raise ValueError("Use the cooperative launch mode for rotations")
         self.configure_trajectory()
         self.sequence = BaseSequence(self.settings)
         self.interface = (
@@ -171,7 +173,8 @@ class BaseMoveNode(Node):
 
     def on_lift(self, msg):
         self.sequence.on_lift(msg.data)
-        if self.sequence.state == "FAULT":
+        if not msg.data:
+            self.aligning = self.aligned_since = None
             self.interface.stop()
         self.report()
 
@@ -215,6 +218,9 @@ class BaseMoveNode(Node):
 
     def start(self, request, response):
         ready, reason = self.ready()
+        if self.aligning is not None:
+            response.success, response.message = False, "Steering alignment in progress"
+            return response
         if self.sequence.state != "ARMED":
             response.success = False
             response.message = f"Start rejected: {self.sequence.state}; a NEW lift confirmation is required"
@@ -284,6 +290,9 @@ class BaseMoveNode(Node):
             self.sequence.start(self.sim_time(), time.monotonic())
 
     def reset(self, request, response):
+        if self.aligning is not None:
+            response.success, response.message = False, "Stop alignment before reset"
+            return response
         response.success, response.message = self.sequence.reset()
         if response.success:
             self.initial_positions.clear()
@@ -292,6 +301,7 @@ class BaseMoveNode(Node):
         return response
 
     def abort(self, request, response):
+        self.aligning = self.aligned_since = None
         self.interface.stop()
         self.sequence.fail("Stopped by user; reset and NEW lift confirmation required")
         response.success, response.message = True, self.sequence.reason

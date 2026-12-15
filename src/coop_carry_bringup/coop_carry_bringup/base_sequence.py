@@ -28,6 +28,7 @@ class MoveSettings:
     stop_angular: float = 0.02
     stop_wheel: float = 0.1
     min_travel: float = 0.01
+    target_yaw_delta: float = 0.0
 
     def __post_init__(self):
         if not all(math.isfinite(value) for value in vars(self).values()):
@@ -45,7 +46,7 @@ class MoveSettings:
             self.stop_angular,
             self.stop_wheel,
         )
-        if min(positive) <= 0 or self.distance == 0 or self.min_travel < 0:
+        if min(positive) <= 0 or (self.distance == 0 and self.target_yaw_delta == 0) or self.min_travel < 0:
             raise ValueError("Positive times/limits and nonzero distance required")
         if math.hypot(self.direction_x, self.direction_y) < 1e-9:
             raise ValueError("A nonzero XY direction is required")
@@ -107,7 +108,8 @@ class BaseSequence:
         self.state = "FAULT"
         self.reason = reason
 
-    def tick(self, sim_time, wall_time, feedback_ok, stopped, moved):
+    def tick(self, sim_time, wall_time, feedback_ok, stopped, moved, *,
+             reached=True, correction_timeout=None, use_sim_settle=False):
         if self.state not in self.ACTIVE:
             return
         if not feedback_ok:
@@ -125,6 +127,14 @@ class BaseSequence:
         if wall_time - self.started_wall > self.settings.wall_timeout:
             self.fail("Movement wall-clock timeout")
             return
+        if correction_timeout is not None:
+            if sim_time - self.started_sim > self.settings.duration + correction_timeout:
+                self.fail("Goal convergence timeout")
+                return
+            if not reached:
+                self.state = "MOVING"
+                self.still_since = self.stopping_wall = None
+                return
         if (
             self.state == "MOVING"
             and sim_time - self.started_sim >= self.settings.duration
@@ -136,15 +146,17 @@ class BaseSequence:
             if wall_time - self.stopping_wall > self.settings.stop_timeout:
                 self.fail("Measured stop timeout")
                 return
+            settle_clock = sim_time if use_sim_settle else wall_time
             if stopped:
                 if self.still_since is None:
-                    self.still_since = wall_time
-                if wall_time - self.still_since >= self.settings.settle_time:
+                    self.still_since = settle_clock
+                if settle_clock - self.still_since >= self.settings.settle_time:
                     if not moved:
                         self.fail("No measured base translation on one or both robots")
                     else:
                         self.state = "DONE"
-                        self.reason = "BOTH robots stopped; nominal pattern complete (not exact-distance arrival)"
+                        self.reason = ("Both pose targets reached and settled" if correction_timeout is not None
+                                       else "BOTH robots stopped; nominal pattern complete (not exact-distance arrival)")
             else:
                 self.still_since = None
 
