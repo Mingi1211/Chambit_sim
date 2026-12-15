@@ -38,3 +38,27 @@ bash mingi_control/viz/run_viz.bash
 ## 비교 GIF (11/23)
 - `hand_wrench_rec.rviz`: 녹화용 시점 (곡선 주행 2 m가 화면에 들어오게)
 - `compare_gif.py`: 두 런을 나란히 — 위 RViz 녹화, 아래 같은 시뮬 시각의 손 내력(4손 × 1 s 중앙값), `--drop`으로 박스 낙하 뒤 회색 처리. 사용법은 `../stiffness/README.md`
+
+## 그림·GIF·영상 만드는 방법 전체 (11/25 최종 보고 기준)
+모든 명령은 `make_report_media.bash`에 실제 쓴 그대로 모아 둠 (`bash make_report_media.bash [표|그림|gif|영상|전부]`). 원본 런 데이터 `real_logs/1124_final/`이 있어야 함 (저장소에 없음).
+
+| 결과물 | 스크립트 | 방법 |
+|---|---|---|
+| 검증표 `final_check.md` | `../stiffness/final_check.py` | 런마다 베이스 합격, 손별 수평 내력 1 s 이동 중앙값 최대 (주행 1 s 전부터 계산해 창이 늘 꽉 차게), 리더 손 오차, 놓을 때 낙하, 파지 멈춤 각 |
+| 개발 과정 표 `final_table.md` | `../stiffness/final_table.py` | 조건별 묶음 통계 |
+| 강성 계산 `k_window.txt` | `../stiffness/k_window.py` | 손끝 마찰 → 마찰 원뿔 → 팔로워 상한 → 리더 하한 (MR 식) |
+| 베이스 수정 전·후 그림 | `../stiffness/plot_curve.py base` | 두 베이스 Gazebo 자세(`_base.csv`)로 패턴 시뮬 시간 대비 Δx·Δy, 출발 시각 |
+| 손 내력 비교 그림 | `../stiffness/plot_curve.py force` | `/coop/hand_state` 4손 내력 중앙값의 1 s 이동 중앙값, 회색 = 주행 구간 |
+| 떨림 스펙트럼 | `../stiffness/hand_spectrum.py` | F/T 원신호 σ(MAD = 1.4826·MAD), 10σ 넘는 스파이크 비율 |
+| 비교 GIF (`gif_final_*.gif` 등) | `compare_gif.py` | 위: 두 런의 RViz 녹화(`hand_wrench_rec.rviz`, 파랑 = 손 힘, 빨강 = 내력) 나란히, 아래: 같은 시뮬 시각의 손 내력 그래프. 시간축은 베이스 패턴의 시뮬 시간으로 맞춤 |
+| Gazebo 주행 구간 클립 (`gazebo_*.mp4/.gif`) | ffmpeg (`make_report_media.bash` `gz_clip`) | 주행 구간만 녹화된 `_raw.mp4`를 20 s로 압축, 제목 자막(drawtext), GIF는 팔레트 96색 |
+| 풀 구현 영상 (`final_full_*.mp4`, `final_curve_drive_*.mp4`) | `full_video.py` | 아래 |
+| 팔로워 확대 영상 (`*_zoom.mp4`) | `zoom_box.py` | 박스(주황) 색 화소 중앙값을 0.9 s 이동 평균으로 따라가며 오른쪽(팔로워)을 2배 확대 |
+| 팔로워 손 뻗음 수치 | `../stiffness/follower_stretch.py` | impedance_node 기록의 손 x(상대 로봇 방향)를 출발 전 5 s 중앙값과 비교 |
+
+### 풀 구현 영상 만드는 과정
+1. **녹화** — `../stiffness/run/run1.bash`를 `FULLREC=1`로 실행: 파지 시작부터 정리까지 Gazebo 창을 ffmpeg x11grab(10 fps, 커서 제외)으로 녹화(`_full_raw.mp4`)하고, `run/clock_log.py`가 `/clock`으로 벽시계↔시뮬 시간을 0.2 s마다 기록(`_clock.csv`).
+   - 카메라: `CAM="position: {...}, orientation: {...}"` 고정 시점 (예: 직선 옆 시점 `fullrec.bash`), `CAMFOLLOW=<모델> CAMOFF="x: .., y: .., z: .."` 따라가는 시점 (`fullrec_follow.bash` 팔로워 뒤, `fullrec_top.bash` 박스 위, `fullrec_r2close.bash` r2 근접). Gazebo GUI는 follow를 켜면 오프셋이 초기화돼서 **follow 먼저 → offset**.
+2. **시뮬 시간으로 다시 맞춤** — `full_video.py`: 프레임마다 시뮬 시간을 `_clock.csv`로 보간, 단계 시각은 `_grasp.log`(파지 단계)·`_events.csv`(운반 단계)·`_status.jsonl`(베이스 MOVING)에서 읽음. 단계별 배속(시뮬 시간 기준)으로 출력 프레임을 고름: 들기·주행·내려놓기·그리퍼 열기 ×0.5, 나머지 ×2. `--only "베이스 주행"`이면 그 단계만.
+3. **자막** — 오른쪽 위에 단계 이름(한국어)과 배속. 힘 시각화는 넣지 않음.
+4. **인코딩** — H.264 Main 프로파일, yuv420p, faststart (High 프로파일은 일부 미리보기에서 검은 화면).
