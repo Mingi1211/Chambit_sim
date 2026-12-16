@@ -52,8 +52,15 @@ for name in ('forward_step', 'approach_distance'):
     value = getattr(a, name)
     if not np.isfinite(value) or value <= 0:
         ap.error(f'--{name}은 유한한 양수여야 합니다')
-QUAT = (-0.5, -0.5, 0.5, 0.5)       # 손끝이 +x(박스 쪽), 손가락은 상하로 닫힘 — 두 팔 모두 IK 도달 확인
+# base_link 기준 (x, y, z, w). 손끝은 +X, 손가락 닫힘축은 수직으로 유지한다.
+# 오른손만 +X축 주위로 180° 돌려 양쪽 손목 카메라가 바깥을 향하게 한다.
+GRASP_QUAT = {
+    'l': (-0.5, -0.5, 0.5, 0.5),
+    'r': (0.5, -0.5, -0.5, 0.5),
+}
 OPEN, CLOSED = 0.0, 1.1
+CONTACT_TIMEOUT_WALL = 15.0  # s. 느린 Gazebo에서 오른손 닫힘이 실제 5초를 넘을 수 있다.
+MIN_CONTACT_ANGLE = 0.1  # rad. 열린 상태에서 명령 반영을 기다리는 시간은 접촉 판정에서 제외한다.
 
 
 def load_grasp_targets():
@@ -243,7 +250,7 @@ def report_finger_alignment(r, s, stage):
 def move(targets, T, tries=8, tol=0.01, angle_tol=0.05, orientations=None):
     """현대 QP에 고정 목표를 보내고 TF 오차를 확인한다. 재시도해도 목표는 바꾸지 않는다."""
     want = {k: v.copy() for k, v in targets.items()}
-    want_q = {k: np.asarray((orientations or {}).get(k, QUAT), dtype=float) for k in want}
+    want_q = {k: np.asarray((orientations or {}).get(k, GRASP_QUAT[k[1]]), dtype=float) for k in want}
     for i in range(tries):
         send(want, T if i == 0 else max(5.0, T), want_q)
         poses = {k: ee(*k) for k in want}
@@ -291,7 +298,7 @@ def send(cmd, T, orientations=None):
         g = MoveL()
         g.pose.header.frame_id = 'base_link'
         g.pose.pose.position.x, g.pose.pose.position.y, g.pose.pose.position.z = cmd[r, s]
-        q = (orientations or {}).get((r, s), QUAT)
+        q = (orientations or {}).get((r, s), GRASP_QUAT[s])
         g.pose.pose.orientation.x, g.pose.pose.orientation.y, g.pose.pose.orientation.z, g.pose.pose.orientation.w = q
         g.time_from_start.sec = int(T)
         g.time_from_start.nanosec = int(round((T - int(T)) * 1_000_000_000))
@@ -336,11 +343,11 @@ if a.grasp_only:
     hist = {k: [] for k in pub_grip}
     contact = {}
     t0 = time.time()
-    while len(contact) < len(pub_grip) and time.time() - t0 < 5.0:
+    while len(contact) < len(pub_grip) and time.time() - t0 < CONTACT_TIMEOUT_WALL:
         spin(0.05)
         for (r, s) in pub_grip:
             q = state.get(r, {}).get(f'gripper_{s}_joint1')
-            if q is None or (r, s) in contact:
+            if q is None or q < MIN_CONTACT_ANGLE or (r, s) in contact:
                 continue
             hist[r, s].append((time.time(), q))
             old = [v for t, v in hist[r, s] if time.time() - t > 0.3]
@@ -411,8 +418,7 @@ if not move(hover_midpoints, 5, tries=12, orientations=current_orientations):
 if not move(hover_targets, 5, tries=12, orientations=current_orientations):
     say('안전 접근 자세가 목표 오차 안에 들지 않아 하강을 중단합니다'); raise SystemExit(1)
 say('2b 안전 높이에서 손잡이 파지 방향으로 회전')
-grasp_orientations = {k: QUAT for k in pub_goal}
-if not move(hover_targets, 5, tries=12, tol=0.03, angle_tol=0.10, orientations=grasp_orientations):
+if not move(hover_targets, 5, tries=12, tol=0.03, angle_tol=0.10):
     say('안전 높이에서 파지 방향을 맞추지 못해 하강을 중단합니다'); raise SystemExit(1)
 rotated_positions = {k: ee(*k)[0] for k in pub_goal}
 approach_targets = {
@@ -439,11 +445,11 @@ say('4 닫기 + 접촉 감지'); grip({k: CLOSED for k in pub_grip})
 hist = {k: [] for k in pub_grip}
 contact = {}
 t0 = time.time()
-while len(contact) < len(pub_grip) and time.time() - t0 < 5.0:
+while len(contact) < len(pub_grip) and time.time() - t0 < CONTACT_TIMEOUT_WALL:
     spin(0.05)
     for (r, s) in pub_grip:
         q = state.get(r, {}).get(f'gripper_{s}_joint1')
-        if q is None or (r, s) in contact:
+        if q is None or q < MIN_CONTACT_ANGLE or (r, s) in contact:
             continue
         hist[r, s].append((time.time(), q))
         old = [v for t, v in hist[r, s] if time.time() - t > 0.3]
