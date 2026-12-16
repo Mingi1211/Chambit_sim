@@ -9,9 +9,47 @@ Ubuntu 24.04 / ROS 2 Jazzy / Gazebo Harmonic / Docker 기준.
 
 ---
 
-## 0. 최신 상태 (12/16) — 팀원 질문 답변
+## 폐루프 베이스 협조 제어
 
-**최종 코드·보고는 브랜치 [`mingi/final-1124`](https://github.com/Mingi1211/Chambit_sim/tree/mingi/final-1124)** (main의 커밋을 모두 포함, 충돌 없음). 현대 베이스 노드 수정이 들어 있어 공유 후 main에 합칠 예정.
+`feature/base-cooperative-control`은 `mingi/final-1124`의 임피던스 제어와 파지·운반 시나리오에 베이스 협조 제어를 추가한 Gazebo 실험 브랜치다. 두 로봇의 중점이 목표 경로를 따르도록 공통 속도를 보정하고, 조향 전 상대 위치와 방위를 유지하도록 두 로봇에 서로 다른 보정 속도를 준다.
+
+- [제어식](src/coop_carry_bringup/coop_carry_bringup/cooperative_control.py) · [상태 동기화와 완료 판정](src/coop_carry_bringup/coop_carry_bringup/cooperative_node.py) · [게인과 허용 오차](src/coop_carry_bringup/config/base_cooperative.yaml)
+- [파지 시퀀스](mingi_control/grasp_sequence.py)에서 두 로봇의 오른손 목표 방위를 180° 돌려 손목 카메라가 바깥을 향하게 했다. 그리퍼 각도가 0.1 rad 미만인 표본은 접촉 판정에서 제외하고 최대 15초까지 기다린다.
+
+### 실행 방법
+
+[빌드 및 실험 안내](docs/cooperative_control.md)에 따라 호스트와 Docker 이미지를 준비한다. Gazebo와 두 로봇이 이미 실행 중이면 저장소 루트에서 다음 명령으로 폐루프 노드를 실행한다.
+
+```bash
+unset ZENOH_CONFIG_OVERRIDE ZENOH_SESSION_CONFIG_URI
+source scripts/environment.bash
+ros2 launch coop_carry_bringup base_move.launch.py control_mode:=closed_loop
+```
+
+노드는 들어올림 완료 신호와 주행 시작 요청을 기다린다. 제어 모드를 생략하면 기존 직선 주행(`legacy`)을 사용한다. 비교 실험에는 `open_loop`(보정 없음), `tangent`(진행 방향 보정), `closed_loop`(중심·상대 자세 보정)를 사용한다.
+
+자동 실험은 [compare_run.bash](scripts/compare_run.bash)가 Gazebo와 제어 노드를 직접 실행한다. 위 수동 실행을 종료한 뒤 [자동 실험 절차](docs/cooperative_control.md#전체-실험-자동-실행)를 따른다.
+
+### Gazebo 직선 운반 결과
+
+2 kg 박스를 2 m 운반한 실험에서 각 방식의 완료 회차 3개를 비교했다. 주행 시작 후 10초 동안 회차별 지표를 구한 뒤 평균했다.
+
+| 지표 | 개루프 | 폐루프 | 감소율 |
+|---|---:|---:|---:|
+| 로봇 1 위치 RMSE | 30.46 mm | 11.22 mm | 63.2% |
+| 로봇 2 위치 RMSE | 35.44 mm | 12.49 mm | 64.8% |
+| 상대 위치 RMSE | 60.94 mm | 21.78 mm | 64.3% |
+| 손의 수평 내력 최댓값 | 20.26 N | 17.66 N | 12.8% |
+| 손의 수평 내력 중앙값 | 12.13 N | 11.20 N | 7.7% |
+
+[분석 코드](mingi_control/stiffness/base_control_analysis.py)는 손목 힘과 모멘트에서 추정한 손별 수평 내력에 1초 이동 중앙값 필터를 적용한다. 아래 강성·마찰 실험과는 주행 조건과 내력 집계 방식이 다르다. 표는 운반을 완료한 회차의 비교이며 파지 성공률이나 실물 성능을 나타내지 않는다.
+
+---
+
+## 0. 기존 강성·마찰 실험과 인수인계 (12/16)
+
+아래 내용은 기준 브랜치 [`mingi/final-1124`](https://github.com/Mingi1211/Chambit_sim/tree/mingi/final-1124)의 실험 기록이다. **폐루프 실험을 이어갈 때는 현재 브랜치를 유지한다.**
+
 - 발표자료 장별 코드 대응: [docs/1124_final/발표자료_코드_대응.md](https://github.com/Mingi1211/Chambit_sim/blob/mingi/final-1124/docs/1124_final/발표자료_코드_대응.md)
 - 최종 보고·검증표: [보고_최종재측정_1124.md](https://github.com/Mingi1211/Chambit_sim/blob/mingi/final-1124/docs/1124_final/보고_최종재측정_1124.md), [final_check.md](https://github.com/Mingi1211/Chambit_sim/blob/mingi/final-1124/docs/1124_final/final_check.md)
 - 베이스 오차 → 강성 재설계 안내: [HANDOFF_베이스오차_강성재설계.md](https://github.com/Mingi1211/Chambit_sim/blob/mingi/final-1124/docs/1124_final/HANDOFF_베이스오차_강성재설계.md)
@@ -24,8 +62,8 @@ Ubuntu 24.04 / ROS 2 Jazzy / Gazebo Harmonic / Docker 기준.
 | 베이스 오차 지령 코드를 건드렸나? | **지령 생성(`base_curve.py` `CurveProfile`, 옆 이탈 모양·크기)은 그대로.** 바꾼 것은 ① 정렬 완료 판정(차체 속도 → 조향 관절 각) ② 켰을 때 지령 위에 진행 방향 위치 보정(MR 11.17) ③ 기록 필드. **전부 파라미터이고 기본값 = 기존 동작** (켜는 파일 `mingi_control/stiffness/run/base_fix_s00575.yaml`, `side_offset`도 여기서 0.0575로 덮어씀). 단위 테스트 102개 통과. 자세히는 [BASE_FIX_현대공유.md](https://github.com/Mingi1211/Chambit_sim/blob/mingi/final-1124/docs/1124_final/BASE_FIX_현대공유.md) |
 
 
-### 0.1 이어받는 사람 (사람·Codex·Claude 공통) — 이 절만 읽고 시작
-**1) 코드 받기 — main이 아니라 브랜치에서 시작**
+### 0.1 기존 강성·마찰 실험 재현
+**1) 기존 실험을 재현할 별도 폴더에 코드 받기**
 ```bash
 git clone --recurse-submodules git@github.com:Mingi1211/Chambit_sim.git ~/Desktop/Chambit_Sim
 cd ~/Desktop/Chambit_Sim && git checkout mingi/final-1124
