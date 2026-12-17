@@ -95,9 +95,14 @@ def spin(sec):
 
 
 def find(suffix):
-    for nm, _ in n.get_service_names_and_types():
-        if nm.endswith(suffix):
+    """팔 모터 서비스(ffw_follower/...)를 우선 — 센서·머리용(ffw_sensor/...)도 같은 이름으로 끝나서 잘못 고르면 팔 모터를 못 찾음 (12/17)"""
+    names = [nm for nm, _ in n.get_service_names_and_types() if nm.endswith(suffix)]
+    print(f'찾은 *{suffix}: {names}', flush=True)
+    for nm in names:
+        if 'follower' in nm:
             return nm
+    if names:
+        return names[0]
     raise SystemExit(f'서비스 *{suffix} 없음 — `ros2 service list | grep dxl` 로 확인')
 
 
@@ -112,7 +117,7 @@ def call(cli, req):
     f = cli.call_async(req)
     rclpy.spin_until_future_complete(n, f, timeout_sec=3.0)
     if f.result() is None or not f.result().result:
-        raise RuntimeError(f'서비스 실패: {req.item_name}')
+        raise RuntimeError(f'서비스 실패: {req.item_name} (ID {req.id}) — bringup 터미널에 "Cannot find control item" 또는 "Timeout" 로그 확인')
     return f.result()
 
 
