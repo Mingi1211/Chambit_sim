@@ -27,7 +27,7 @@ from functools import partial
 import rclpy
 from control_msgs.action import FollowJointTrajectory
 from control_msgs.msg import DynamicJointState
-from dynamixel_interfaces.srv import GetDataFromDxl, SetDataToDxl
+from dynamixel_interfaces.srv import SetDataToDxl
 from rclpy.action import ActionClient
 from rclpy.node import Node
 from sensor_msgs.msg import JointState
@@ -41,6 +41,7 @@ ap.add_argument('--trials', type=int, default=2)
 ap.add_argument('--ramp_time', type=float, default=4.0, help='11/10 운동 마찰 f_c까지 올라가는 시간 [s]')
 ap.add_argument('--tau_max_ratio', type=float, default=2.5, help='토크 상한 = 비율 × f_c(11/10)')
 ap.add_argument('--onset', type=float, default=0.005, help='출발 판정 이동량 [rad]')
+ap.add_argument('--mode0', type=int, default=3, help='원래 Operating Mode (xacro 값, 위치 = 3)')
 ap.add_argument('--check', action='store_true', help='서비스·모드 확인만 (쓰기 없음)')
 a = ap.parse_args()
 print = partial(print, file=sys.stderr)   # noqa: A001 — 안내는 stderr, 데이터만 stdout
@@ -107,10 +108,11 @@ def find(suffix):
 
 
 spin(2.0)
-set_srv, get_srv = find('set_dxl_data'), find('get_dxl_data')
-cs, cg = n.create_client(SetDataToDxl, set_srv), n.create_client(GetDataFromDxl, get_srv)
+set_srv = find('set_dxl_data')
+# 12/17: get_dxl_data는 이 드라이버 버전에서 항상 시간 초과 (서비스 콜백이 read() 안 spin_some에서 돌며 값을 기다리는데,
+#        값을 읽는 ReadItemBuf도 같은 read()에서만 돌아서 못 끝남) → 읽기는 안 쓰고 쓰기(set)만 씀
+cs = n.create_client(SetDataToDxl, set_srv)
 cs.wait_for_service(timeout_sec=3.0)
-cg.wait_for_service(timeout_sec=3.0)
 
 
 def call(cli, req):
@@ -121,17 +123,13 @@ def call(cli, req):
     return f.result()
 
 
-def get(item):
-    return call(cg, GetDataFromDxl.Request(id=DXL_ID, item_name=item, timeout_sec=1.0)).item_data
-
-
 def put(item, val, torque_on=True):
     call(cs, SetDataToDxl.Request(id=DXL_ID, item_name=item, item_data=int(val) & 0xFFFF if item == 'Goal Current' else int(val)))
     if torque_on:                                              # 인터페이스가 쓰기 전에 토크를 끄므로 다시 켬
         call(cs, SetDataToDxl.Request(id=DXL_ID, item_name='Torque Enable', item_data=1))
 
 
-mode0 = get('Operating Mode')
+mode0 = a.mode0                                                # 설정 파일(xacro) 값 = 위치 모드 3 (읽기 서비스 불가)
 print(f'{a.arm}팔 j{a.joint} = {DXL} (ID {DXL_ID}), 서비스 {set_srv}, 현재 Operating Mode {mode0}, '
       f'k_j {kj:.4f} N·m/raw, 상한 {raw_max} raw ({raw_max * kj:.1f} N·m), 램프 {rate:.1f} raw/s', flush=True)
 if a.check:
@@ -197,8 +195,15 @@ finally:
         put('Operating Mode', mode0, torque_on=False)
         call(cs, SetDataToDxl.Request(id=DXL_ID, item_name='Torque Enable', item_data=1))
         spin(0.5)
-        print(f'복구: Operating Mode {get("Operating Mode")} (원래 {mode0}), 토크 {get("Torque Enable")}', flush=True)
-        restored = get('Operating Mode') == mode0
+        # 복구 확인: 위치 명령으로 그 관절만 +0.05 rad 갔다 오기 → 따라 움직이면 위치 모드로 돌아온 것
+        q_chk = list(q_now)
+        q_chk[k] += 0.05
+        hold(q_chk, 1.5)
+        spin(0.5)
+        moved = st['q'] - q_now[k]
+        hold(q_now, 1.5)
+        restored = abs(moved) > 0.03
+        print(f'복구 확인: 위치 명령 +0.050 rad → 실제 {moved:+.3f} rad → {"위치 모드 복구됨" if restored else "!! 안 움직임 — 위치 모드 아닐 수 있음"}', flush=True)
     except Exception as e:                                     # noqa: BLE001
         restored = False
         print(f'!! 복구 실패 ({e}) — bringup을 재시작하세요', flush=True)
