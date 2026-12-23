@@ -1,0 +1,613 @@
+diff --git a/mingi_control/friction/README.md b/mingi_control/friction/README.md
+new file mode 100644
+index 0000000..1b5c164
+--- /dev/null
++++ b/mingi_control/friction/README.md
+@@ -0,0 +1,97 @@
++# 관절 마찰 시뮬 — 넣기 · 확인 · 보상 검증 (11/16, 김민기)
++
++목표: 추가 실측 없이 Gazebo(DART)에 실물 관절 마찰을 넣고, 마찰 보상(피드포워드)과 감쇠 게인(D_gear)이 맞게 상쇄되는지 확인한다.
++
++## 근거 (MR · 논문만)
++| 식 | 어디 | 쓰는 곳 |
++|---|---|---|
++| τ_f = f_c·sgn(q̇) + b·q̇ (쿨롱 + 점성) | MR 8.9.4 그림 8.13(c) | 플랜트 마찰 모델 (URDF `<dynamics friction damping>`) |
++| M q̈ + c + g + b(q̇) + JᵀF = τ, 등속·저속 → τ − g = τ_f | MR (11.48) | 실험 0 (넣은 값 확인), 11/10 실측 해석 |
++| 하중이 클수록 쿨롱이 커짐 | Qian 2024 식 (10)(11), BAM(ICRA 2025) III.B | `<friction>` 값을 파지 자세 하중으로 계산 |
++| 피드포워드 τ = M̃(θ_d)θ̈_d + h̃(θ_d, θ̇_d) (h에 마찰 포함, (11.21)) | MR (11.32) | `fric_ff`: f_c·sgn(q̇_d) + b·q̇_d |
++| ζ = (b + K_d) / (2√(K_p M)) | MR (11.25)(11.26) | `dgear`: D_ctrl = 2ζ√(ΛK) − D_gear |
++| D_gear = J̄ᵀ diag(b) J̄ (작업공간으로 옮김) | MR에 그대로 없음 — τ = −b q̇, q̇ = J̄ẋ, F = J̄ᵀτ에서 유도 △ | `dgear` |
++
++- 쿨롱 f_c: 11/10 실측 (kt_friction_table_1110.csv) ✔
++- 점성 b: 11/10은 두 속도(0.05, 0.1 rad/s)만이라 음수로 나옴 → **실측 없음 → 후보값으로 민감도 시험**
++- SDF `<friction>`은 값 하나 → 정지 마찰 = 쿨롱 (그림 8.13(c) 형태로 가정 △, 실험 0에서 확인)
++
++## 바뀐 파일
++| 파일 | 내용 |
++|---|---|
++| `src/coop_carry_bringup/config/robots.yaml` | `joint_friction: {}` 추가 (비우면 마찰 0 = 기존과 같음) |
++| `src/coop_carry_bringup/coop_carry_bringup/model_factory.py` | `joint_friction` 읽기 |
++| `src/coop_carry_bringup/coop_carry_bringup/simulation.py` | effort 모드 물리 모델의 팔 관절에 `<dynamics friction damping>` 넣기 |
++| `mingi_control/impedance_node.py` | 파라미터 `fric_ff`, `dgear`, `fric_c_r/l`, `fric_b_r/l` (기본 꺼짐) |
++| `mingi_control/friction/friction_params.py` | 11/10 표 → `<friction>` 값 (파지 자세 하중 기준) |
++| `mingi_control/friction/sim_friction_check.py` | 시뮬에서 등속 왕복 → 넣은 f_c, b가 그대로 나오는지 |
++| `mingi_control/friction/urdf_grav.py` | URDF 중력·박스 토크 (numpy) |
++
++## 0. 준비
++```bash
++cd ~/Desktop/Chambit_Sim
++git apply friction_1116.patch          # Drive의 패치
++docker compose -f docker/compose.yaml build      # robots.yaml·simulation.py가 이미지 안에 들어감 → 바꿀 때마다 다시 빌드
++```
++
++## 1. 마찰 값 계산 → robots.yaml
++```bash
++cd mingi_control/friction
++docker compose -f ../../docker/compose.yaml exec robot1 cat /run/coop/robot1/control.urdf > /tmp/control.urdf   # (시뮬 실행 중일 때)
++python3 friction_params.py ~/Desktop/Chambit_Sim/real_logs/kt_friction_table_1110.csv --urdf /tmp/control.urdf \
++        --box_mass 2.0 --hand_share 0.5 --damping 0.0
++```
++- 출력 마지막 `joint_friction:` 블록을 `robots.yaml`에 붙여 넣음 → 다시 빌드
++- 실험마다 `--damping`(점성 후보), `--scale`(쿨롱 배율)을 바꿔 새 블록을 만든다
++- 확인: `docker compose -f docker/compose.yaml exec robot1 grep -A3 'name="arm_r_joint4"' /run/coop/robot1/physics.urdf` 에 `<dynamics friction=… damping=…>`
++
++## 2. 실험 0 — 넣은 마찰이 DART에서 그대로 나오나 (먼저 꼭)
++조건: impedance_node 끔 (같은 effort 토픽을 씀), 팔은 위치 hold 상태
++```bash
++python3 sim_friction_check.py --robot robot1 --side r --joint 4 --amp 0.2 --speeds 0.05 0.1 0.2 0.4
++```
++- 관절 하나만 등속 왕복(관절 PD + 중력 보상), 나머지는 위치 hold. 시뮬은 명령 토크를 정확히 알아서 τ − g − M q̈ = f_c·sgn + b·q̇ 최소제곱
++- **통과:** 추정 f_c, b가 robots.yaml 값과 ±10 % (b가 작으면 ±0.1) 안 △ 내 기준. 합성 데이터로 코드 확인함 (참값 (2.0, 0.3) → (1.99, 0.36), (1.0, 1.5) → (1.00, 1.50))
++- 관절 2개 이상 (어깨 j1 또는 j4, 손목 j6) · 한계 근처면 `--amp`를 줄임
++- **안 맞으면:** DART 마찰 형태가 그림 8.13(c)와 다름 → 기록해 두고 플러그인으로 넣는 방법 검토 (BAM IV.E)
++
++## 3. 실험 1 — 감쇠: 감속기 점성만큼 D를 줄여도 되나 (교수님 말씀)
++쿨롱은 끄고 점성만: `friction_params.py ... --scale 0 --damping B` (B = 0.5, 1.0, 2.0 중 하나씩)
++| 케이스 | robots.yaml | impedance_node | 기대 (MR (11.26)) |
++|---|---|---|---|
++| 기준 | `joint_friction: {}` | 기본 | ζ = 1: 오버슈트 ≈ 0, T_s ≈ 5.8/ω_n (11/5와 같음) |
++| A | 점성 B | 기본 (`dgear` false) | 몸 점성이 더해져 ζ > 1 → 오버슈트 0, **더 느림** |
++| B | 점성 B | `dgear:=true`, `fric_b_r:=[B,…]` | ζ ≈ 1 → 기준과 같은 응답 |
++
++```bash
++python3 ../impedance_node.py --ros-args -r __ns:=/robot1 -p robot:=robot1 -p "sides:=[r,l]" -p mode:=task \
++  -p dgear:=true -p "fric_b_r:=[1.0,1.0,1.0,1.0,1.0,1.0,1.0]" -p "fric_b_l:=[1.0,1.0,1.0,1.0,1.0,1.0,1.0]"
++python3 ../step.py --robot robot1 --side r --axis y --d 0.03      # 출력되는 analyze t5 명령 실행
++```
++- 판정: 기준·A·B의 오버슈트, T_s 비교 → B가 기준과 같으면 "D를 D_gear만큼 줄여도 된다"
++- 주의: `omega_max`, `D_safety` 상한에 걸리면 D가 잘려서 비교가 흐려짐 → 로그 Dx/Dy/Dz 열 확인
++
++## 4. 실험 2 — 쿨롱: 피드포워드가 상쇄하나
++점성은 0, 쿨롱만: `friction_params.py ... --scale 1 --damping 0`
++| 케이스 | impedance_node | 기대 |
++|---|---|---|
++| 기준 | 마찰 0 | 이동 중 오차 작음, 끝나면 e ≈ 0 |
++| C | `fric_ff` false | 이동 중 뒤처짐, 끝나도 마찰에 걸린 오차 남음 (e_ss ≈ \|J̄ᵀ\|f_c / K 이하) |
++| D | `fric_ff:=true`, `fric_c_r/l` = robots.yaml 값 | 이동 중 오차 → 기준 수준. **끝난 뒤(정지 목표)는 피드포워드 0** → 정지 마찰로 남는 오차는 그대로 → 강성 하한이 필요한 이유 |
++| E (민감도) | `fric_c` = 0.5배 / 1.5배 | 부족: 오차 일부 남음 / 과보상: 진동·되돌림 △ |
++
++```bash
++ros2 param set /robot1/impedance_controller move_time 3.0
++ros2 topic pub --once /robot1/impedance/r/offset geometry_msgs/msg/Vector3 "{x: 0.0, y: 0.05, z: 0.0}"
++```
++- 지표: 로그 CSV의 ex, ey, ez — 이동 중 최대 \|e\|, 끝나고 3 s 뒤 \|e\|
++- 외력 시험도 같이: `python3 ../push.py --robot robot1 --side r --F 0 5 0` → e_ss vs F/K (마찰이 있으면 작은 힘에 안 움직이는 구간)
++
++## 5. 실험 3 — 둘 다 (실물 근사)
++`--scale 1 --damping B` + `fric_ff:=true dgear:=true` → 기준(마찰 0)과 얼마나 같은가. 이 게인으로 운반 시나리오(외력·곡선 주행).
++
++## 결과 기록 표 (보고용)
++| 실험 | 플랜트 (f_c, b) | 보상 | 오버슈트 | T_s | 이동 중 최대 \|e\| | e_ss | 비고 |
++|---|---|---|---|---|---|---|---|
++
++표기: △ = 확인 필요 / 내 기준·유도
+diff --git a/mingi_control/friction/friction_params.py b/mingi_control/friction/friction_params.py
+new file mode 100644
+index 0000000..75f8c3d
+--- /dev/null
++++ b/mingi_control/friction/friction_params.py
+@@ -0,0 +1,79 @@
++#!/usr/bin/env python3
++"""11/10 실측 마찰 → Gazebo 관절 마찰 값 (URDF <dynamics friction damping>). 김민기 (11/16). numpy만 사용.
++
++근거
++  MR 8.9.4 그림 8.13(c): 쿨롱 + 점성  τ_f = f_c·sgn(q̇) + b·q̇
++  MR (11.48) 등속·저속: c·I = τ_L + τ_f  →  +/− 방향 반차 = 마찰 크기 (11/10 Ubuntu 분석, kt_friction_table_1110.csv)
++  쿨롱 크기가 하중 토크 |τ_L|에 따라 커짐 (Qian 2024 식 (10)(11), BAM III.B)
++    → 박스 없음/있음 두 점으로 직선  τ_f(|τ_L|) = a + f_l·|τ_L|   (0.05 rad/s 데이터, 쿨롱만 — 점성 적합 안 함)
++    → Gazebo <friction>는 상수 하나 → 운반(파지) 자세의 하중에서 계산한 값 하나로  f_c,eff = a + f_l·|τ_L,grasp|   [AI 제안: 합치는 방식]
++  점성 b(<damping>): 11/10에서 0.05·0.1 rad/s 두 속도만 재 음수로 나옴 → 실측값 없음 → --damping 으로 후보값 지정(민감도 시험)
++
++사용
++  python3 friction_params.py kt_friction_table_1110.csv --urdf robot_description.urdf --box_mass 2.0 --hand_share 0.5 --damping 0.1
++  출력 마지막의 YAML 블록을 coop_carry_bringup/config/robots.yaml 에 붙여 넣음 (joint_friction)
++  --hand_share: 손 하나가 받는 박스 무게 비율 (impedance_node 박스 피드포워드와 같게: 한 로봇 한 손이면 0.5)
++"""
++import argparse
++import csv
++import os
++import sys
++
++import numpy as np
++
++sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
++from urdf_grav import Arm  # noqa: E402
++
++# 파지 자세 (mingi_control/gain_design.py Q_GRASP, 11/4 시뮬 파지 순간)
++Q_GRASP = {'r': [-0.3888, -0.7111, 1.9041, -1.37, -0.3074, 0.6082, -1.5823],
++           'l': [0.5106, 0.1599, -0.0832, -1.266, 1.7479, -0.0301, -0.8224]}
++
++
++def main():
++    ap = argparse.ArgumentParser()
++    ap.add_argument('table', help='kt_friction_table_1110.csv (실측_1110_Ubuntu)')
++    ap.add_argument('--urdf', required=True)
++    ap.add_argument('--box_mass', type=float, default=2.0, help='시뮬 박스 질량 [kg] (robots.yaml box.mass)')
++    ap.add_argument('--hand_share', type=float, default=0.5)
++    ap.add_argument('--speed', type=float, default=0.05, help='사용할 등속 데이터 [rad/s]')
++    ap.add_argument('--damping', type=float, nargs='+', default=[0.0],
++                    help='<damping> 점성 b [N·m·s/rad]: 값 하나(전 관절) 또는 7개')
++    ap.add_argument('--scale', type=float, default=1.0, help='friction 배율 (민감도 시험: 0, 0.5, 1, 1.5)')
++    a = ap.parse_args()
++
++    rows = [r for r in csv.DictReader(open(a.table, encoding='utf-8')) if abs(float(r['speed_rad_s']) - a.speed) < 1e-9]
++    if len(rows) != 14:
++        raise SystemExit(f'{a.speed} rad/s 행이 14개가 아님 ({len(rows)})')
++    damp = a.damping * 7 if len(a.damping) == 1 else a.damping
++    if len(damp) != 7:
++        raise SystemExit('--damping 은 1개 또는 7개')
++    np.set_printoptions(precision=3, suppress=True)
++    out = {}
++    print(f'박스 {a.box_mass} kg × 손 몫 {a.hand_share}, 파지 자세 Q_GRASP, 등속 {a.speed} rad/s 데이터\n')
++    print('팔 관절 | 실측 (|τ_L|, τ_f) 박스 없음 → 있음 | 직선 a + f_l·|τ_L| | 파지 |τ_L| | friction(f_c,eff)')
++    for side in ('r', 'l'):
++        arm = Arm(a.urdf, side)
++        q = Q_GRASP[side]
++        tau_L = arm.gravity(q) + arm.box_torque(q, a.box_mass * a.hand_share)
++        fr = []
++        for j in range(1, 8):
++            r = next(x for x in rows if x['arm'] == side and int(x['joint']) == j)
++            L0, f0 = float(r['tauL_nobox_Nm']), float(r['tauf_nobox_Nm'])
++            L1, f1 = float(r['tauL_load_Nm']), float(r['tauf_load_Nm'])
++            fl = (f1 - f0) / (L1 - L0)
++            a0 = f0 - fl * L0
++            fc = max(0.0, a0 + fl * abs(tau_L[j - 1])) * a.scale
++            fr.append(round(float(fc), 3))
++            print(f' {side}  j{j}  | ({L0:5.1f}, {f0:5.2f}) → ({L1:5.1f}, {f1:5.2f}) | {a0:+6.2f} + {fl:4.2f}·|τ_L| '
++                  f'| {abs(tau_L[j - 1]):5.2f} | {fc:5.2f}')
++        out[side] = dict(friction=fr, damping=[float(x) for x in damp])
++    print('\n# robots.yaml 에 붙여 넣기 (control_mode: effort 일 때만 적용, 비우면 마찰 0 = 기존과 같음)')
++    print('joint_friction:')
++    for side in ('r', 'l'):
++        print(f'  {side}:')
++        print(f'    friction: {out[side]["friction"]}   # [N·m] 쿨롱 (파지 자세 하중 기준)')
++        print(f'    damping:  {out[side]["damping"]}   # [N·m·s/rad] 점성 (실측 없음 → 후보값)')
++
++
++if __name__ == '__main__':
++    main()
+diff --git a/mingi_control/friction/sim_friction_check.py b/mingi_control/friction/sim_friction_check.py
+new file mode 100644
+index 0000000..069fba3
+--- /dev/null
++++ b/mingi_control/friction/sim_friction_check.py
+@@ -0,0 +1,185 @@
++#!/usr/bin/env python3
++"""시뮬 관절 마찰 확인 — Gazebo(DART)에 넣은 <friction>·<damping>이 그대로 재현되는가. 김민기 (11/16).
++
++실물 11/10 측정과 같은 방법을 시뮬에서: 관절 하나만 등속 왕복, 나머지 관절은 위치 서보로 고정.
++시뮬은 명령 토크를 정확히 알기 때문에 K_t 없이 바로
++  MR (11.48) 등속(q̈≈0)·저속:  τ_cmd − g(q) = τ_f = f_c·sgn(q̇) + b·q̇      (MR 8.9.4 그림 8.13(c))
++  → 등속 구간 데이터로 [sgn(q̇), q̇] 최소제곱 → f_c, b 추정 → robots.yaml joint_friction 값과 비교 (통과: ±10 % △ 내 기준)
++등속 추종은 관절 PD + 중력 보상 (MR 11.4.2 식 (11.38), 게인 K_p = M_jj ω², K_d = 2 M_jj ω — MR (11.26) ζ=1) — 이 PD는 측정용 입력일 뿐.
++
++사용 (Gazebo 실행 중, impedance_node는 끈 상태 — 둘 다 /sim/<robot>/effort 에 명령을 보내면 충돌):
++  python3 sim_friction_check.py --robot robot1 --side r --joint 4 --amp 0.2 --speeds 0.05 0.1 0.2 0.4
++출력: 속도별·전체 f_c, b 추정치. CSV는 --out 폴더(기본 logs/)
++"""
++import argparse
++import csv
++import math
++import os
++import time
++
++import numpy as np
++import pinocchio as pin
++import rclpy
++from actuator_msgs.msg import Actuators
++from rclpy.node import Node
++from rclpy.qos import DurabilityPolicy, QoSProfile, ReliabilityPolicy, qos_profile_sensor_data
++from sensor_msgs.msg import JointState
++from std_msgs.msg import String
++
++COMMANDED = [f'arm_r_joint{i}' for i in range(1, 8)] + ['gripper_r_joint1'] + \
++            [f'arm_l_joint{i}' for i in range(1, 8)] + ['gripper_l_joint1']
++
++ap = argparse.ArgumentParser()
++ap.add_argument('--robot', default='robot1')
++ap.add_argument('--side', default='r')
++ap.add_argument('--joint', type=int, required=True)
++ap.add_argument('--amp', type=float, default=0.2, help='왕복 반폭 [rad] (현재 각도 기준)')
++ap.add_argument('--speeds', type=float, nargs='+', default=[0.05, 0.1, 0.2, 0.4], help='등속 [rad/s]')
++ap.add_argument('--cycles', type=int, default=2)
++ap.add_argument('--omega', type=float, default=20.0, help='추종 PD 고유진동수 [rad/s]')
++ap.add_argument('--out', default='logs')
++a = ap.parse_args()
++JN = f'arm_{a.side}_joint{a.joint}'
++
++
++class Check(Node):
++    def __init__(self):
++        super().__init__('sim_friction_check')
++        qos = QoSProfile(depth=1, durability=DurabilityPolicy.TRANSIENT_LOCAL, reliability=ReliabilityPolicy.RELIABLE)
++        self.model = None
++        self.create_subscription(String, f'/{a.robot}/robot_description', self.on_urdf, qos)
++        self.create_subscription(JointState, f'/sim/{a.robot}/joint_states', self.on_state, qos_profile_sensor_data)
++        self.pub = self.create_publisher(Actuators, f'/sim/{a.robot}/effort', 1)
++        self.rows, self.q0, self.t0, self.plan = [], None, None, None
++
++    def on_urdf(self, msg):
++        if self.model is None:
++            self.model = pin.buildModelFromXML(msg.data)
++            self.data = self.model.createData()
++
++    def on_state(self, msg):
++        if self.model is None:
++            return
++        m, d = self.model, self.data
++        q, v = pin.neutral(m), np.zeros(m.nv)
++        for n, name in enumerate(msg.name):
++            name = name.split('::')[-1]
++            if m.existJointName(name):
++                jt = m.joints[m.getJointId(name)]
++                if jt.nq == 1:
++                    q[jt.idx_q] = msg.position[n]
++                    if len(msg.velocity) > n:
++                        v[jt.idx_v] = msg.velocity[n]
++        jt = m.joints[m.getJointId(JN)]
++        qj, vj = q[jt.idx_q], v[jt.idx_v]
++        stamp = msg.header.stamp.sec + msg.header.stamp.nanosec * 1e-9
++        if self.t0 is None:
++            self.t0, self.q0 = stamp, qj
++            self.plan = make_plan(self.q0)
++            lo, hi = m.lowerPositionLimit[jt.idx_q], m.upperPositionLimit[jt.idx_q]
++            if not (lo + 0.05 <= qj - a.amp and qj + a.amp <= hi - 0.05):
++                self.get_logger().error(f'{JN} q0 {qj:+.3f} ± {a.amp} 가 한계 [{lo:+.2f}, {hi:+.2f}] 밖 — --amp 줄이거나 자세 변경')
++                raise SystemExit
++            self.get_logger().info(f'{JN} 시작 q0 = {qj:+.3f} rad, 계획 {self.plan[-1][0]:.0f} s')
++        t = stamp - self.t0
++        g = pin.computeGeneralizedGravity(m, d, q)[jt.idx_v]
++        M = pin.crba(m, d, q)
++        Mjj = M[jt.idx_v, jt.idx_v]
++        qr, vr, seg = reference(self.plan, t)
++        kp, kd = Mjj * a.omega ** 2, 2 * Mjj * a.omega
++        tau = g + kp * (qr - qj) + kd * (vr - vj) if seg != 'done' else math.nan
++        out = [math.nan] * len(COMMANDED)
++        out[COMMANDED.index(JN)] = tau
++        cmd = Actuators()
++        cmd.header.stamp = self.get_clock().now().to_msg()
++        cmd.normalized = out
++        cmd.position = [math.nan] * len(COMMANDED)
++        self.pub.publish(cmd)
++        if seg != 'done':
++            self.rows.append([t, seg, vr, qj, vj, tau, g, Mjj])
++        else:
++            raise SystemExit
++
++
++def make_plan(q0):
++    """(끝 시각, 구간 이름, 속도, 시작각): 속도마다 cycles 회 +/− 등속 왕복 (q0 ± amp)"""
++    plan, t, q = [], 0.0, q0
++    plan.append((2.0, 'settle', 0.0, q))                       # 시작: 2 s 정지
++    t = 2.0
++    for s in a.speeds:
++        T = a.amp / s
++        for _ in range(a.cycles):
++            for sign, k in ((+1, 1), (-1, 2), (+1, 1)):        # q0 → +amp → −amp → q0
++                dur = T * k
++                plan.append((t + dur, f'v{s:+}' if sign > 0 else f'v{-s:+}', sign * s, q))
++                q += sign * s * dur
++                t += dur
++        plan.append((t + 1.0, 'settle', 0.0, q))
++        t += 1.0
++    plan.append((t, 'done', 0.0, q))
++    return plan
++
++
++def reference(plan, t):
++    t_prev = 0.0
++    for t_end, seg, vel, q_start in plan:
++        if t <= t_end:
++            return q_start + vel * (t - t_prev), vel, seg
++        t_prev = t_end
++    return plan[-1][3], 0.0, 'done'
++
++
++def analyse(rows):
++    r = np.array([[x[0], x[2], x[3], x[4], x[5], x[6], x[7]] for x in rows])
++    seg = [x[1] for x in rows]
++    t, vr, q, v, tau, g, Mjj = r.T
++    acc = np.gradient(v, t)                     # 가감속이 남은 점도 쓰도록 관성항 M_jj·q̈를 빼서 보정 (MR 11.48의 M q̈)
++    # 등속 구간: 기준 속도가 0이 아니고, 각 구간 앞뒤 15 % 제외 (실물 11/10과 같이 가운데 70 %)
++    keep = np.zeros(len(t), bool)
++    start = 0
++    for i in range(1, len(t) + 1):
++        if i == len(t) or seg[i] != seg[start]:
++            if vr[start] != 0:
++                n = i - start
++                keep[start + int(0.15 * n): start + int(0.85 * n)] = True
++                # 실제 속도가 기준의 절반 이상인 점만 (방향 전환 직후 정지·출발 구간 제외)
++                keep[start:i] &= np.abs(v[start:i]) > 0.5 * abs(vr[start])
++            start = i
++    y = tau - g - Mjj * acc                       # = τ_f (등속이면 τ_cmd − g)
++    tf = y[keep]
++    X = np.vstack([np.sign(v[keep]), v[keep]]).T
++    fc, b = np.linalg.lstsq(X, tf, rcond=None)[0]
++    print(f'\n{JN}: 등속 구간 {keep.sum()}점 → 쿨롱 f_c ≈ {fc:.3f} N·m, 점성 b ≈ {b:.3f} N·m·s/rad')
++    for s in sorted(set(abs(x) for x in vr if x != 0)):
++        sel = keep & (np.abs(vr) == s)
++        pos, neg = sel & (vr > 0), sel & (vr < 0)
++        if pos.any() and neg.any():
++            half = (np.mean(y[pos]) - np.mean(y[neg])) / 2
++            print(f'  {s:.2f} rad/s: (+/−) 반차 = {half:.3f} N·m  (≈ f_c + b·{s:.2f}),  실제 속도 평균 {np.mean(np.abs(v[sel])):.3f}')
++    print('robots.yaml joint_friction 의 같은 관절 값과 비교 (넣은 값이 그대로 나오면 DART 마찰 = 쿨롱+점성으로 구현됨)')
++
++
++def main():
++    rclpy.init()
++    node = Check()
++    try:
++        rclpy.spin(node)
++    except (SystemExit, KeyboardInterrupt):
++        pass
++    # 끝: 모든 관절 NaN → 위치 hold (플러그인)
++    node.pub.publish(Actuators(normalized=[math.nan] * len(COMMANDED), position=[math.nan] * len(COMMANDED)))
++    os.makedirs(a.out, exist_ok=True)
++    fn = os.path.join(a.out, time.strftime('%m%d_%H%M%S') + f'_fric_{a.robot}_{JN}.csv')
++    with open(fn, 'w', newline='') as f:
++        w = csv.writer(f)
++        w.writerow(['t', 'seg', 'v_ref', 'q', 'dq', 'tau_cmd', 'g', 'M_jj'])
++        w.writerows(node.rows)
++    print(f'저장 {fn} ({len(node.rows)}행)')
++    if node.rows:
++        analyse(node.rows)
++    node.destroy_node()
++    rclpy.try_shutdown()
++
++
++if __name__ == '__main__':
++    main()
+diff --git a/mingi_control/friction/urdf_grav.py b/mingi_control/friction/urdf_grav.py
+new file mode 100644
+index 0000000..c946d06
+--- /dev/null
++++ b/mingi_control/friction/urdf_grav.py
+@@ -0,0 +1,128 @@
++"""URDF로 팔 중력 토크 g(q)와 박스 토크 τ_box = J_vᵀ[0,0,m g] 계산 (numpy만 사용 — Windows·Ubuntu 공통).
++
++부호 규약: 정지 상태에서 모터가 내야 하는 토크 (M q̈ + c + g = τ 의 g, Pinocchio computeGeneralizedGravity와 같음)
++  g(q)     = Σ_링크 J_v(링크 질량중심)ᵀ · [0, 0, m_링크 · 9.81]      (MR 8.1 위치 에너지의 기울기)
++  τ_box(q) = J_v(매단 점)ᵀ · [0, 0, m_box · 9.81]                    (MR 5.2 정역학 τ = JᵀF)
++팔 관절(arm_<s>_joint1~7) 외 관절은 0 (리프트는 수직 이동이라 중력 토크에 영향 없음).
++"""
++import xml.etree.ElementTree as ET
++
++import numpy as np
++
++G0 = 9.81
++
++
++def _rpy(r, p, y):
++    cr, sr, cp, sp, cy, sy = np.cos(r), np.sin(r), np.cos(p), np.sin(p), np.cos(y), np.sin(y)
++    return np.array([[cy * cp, cy * sp * sr - sy * cr, cy * sp * cr + sy * sr],
++                     [sy * cp, sy * sp * sr + cy * cr, sy * sp * cr - cy * sr],
++                     [-sp, cp * sr, cp * cr]])
++
++
++def _origin(el):
++    o = el.find('origin') if el is not None else None
++    T = np.eye(4)
++    if o is not None:
++        T[:3, :3] = _rpy(*[float(v) for v in o.get('rpy', '0 0 0').split()])
++        T[:3, 3] = [float(v) for v in o.get('xyz', '0 0 0').split()]
++    return T
++
++
++def _axis_rot(a, th):
++    a = a / np.linalg.norm(a)
++    K = np.array([[0, -a[2], a[1]], [a[2], 0, -a[0]], [-a[1], a[0], 0]])
++    return np.eye(3) + np.sin(th) * K + (1 - np.cos(th)) * K @ K
++
++
++class Arm:
++    def __init__(self, urdf_path, side):
++        text = open(urdf_path, encoding='utf-8').read()
++        # robot_description을 표준출력으로 받으면 앞에 다른 출력 줄이 섞일 수 있음 → XML 시작부터
++        text = text[text.index('<?xml'):] if '<?xml' in text else text[text.index('<robot'):]
++        root = ET.fromstring(text)
++        self.side = side
++        self.links = {}
++        for l in root.findall('link'):
++            i = l.find('inertial')
++            if i is not None and i.find('mass') is not None:
++                self.links[l.get('name')] = (float(i.find('mass').get('value')), _origin(i))
++        self.joints = {}
++        for j in root.findall('joint'):
++            ax = j.find('axis')
++            lim = j.find('limit')
++            self.joints[j.get('name')] = dict(
++                type=j.get('type'), parent=j.find('parent').get('link'), child=j.find('child').get('link'),
++                T=_origin(j), axis=np.array([float(v) for v in ax.get('xyz').split()]) if ax is not None else np.array([1., 0, 0]),
++                lim=(float(lim.get('lower', '-inf')), float(lim.get('upper', 'inf'))) if lim is not None else None)
++        self.child2joint = {v['child']: k for k, v in self.joints.items()}
++        self.arm = [f'arm_{side}_joint{i}' for i in range(1, 8)]
++        self.ee = f'end_effector_{side}_link'
++        if self.ee not in self.child2joint:
++            raise SystemExit(f'URDF에 {self.ee} 없음')
++        self._chain = {}
++
++    def limits(self):
++        return [self.joints[j]['lim'] for j in self.arm]
++
++    def _path(self, link):
++        if link not in self._chain:
++            out, l = [], link
++            while l in self.child2joint:
++                jn = self.child2joint[l]
++                out.append(jn)
++                l = self.joints[jn]['parent']
++            self._chain[link] = set(out)
++        return self._chain[link]
++
++    def _fk(self, q_arm):
++        q = dict(zip(self.arm, q_arm))
++        Tw = {}
++
++        def world(link):
++            if link in Tw:
++                return Tw[link]
++            if link not in self.child2joint:
++                Tw[link] = np.eye(4)
++                return Tw[link]
++            jn = self.child2joint[link]
++            j = self.joints[jn]
++            M = np.eye(4)
++            if j['type'] in ('revolute', 'continuous'):
++                M[:3, :3] = _axis_rot(j['axis'], q.get(jn, 0.0))
++            elif j['type'] == 'prismatic':
++                M[:3, 3] = j['axis'] * q.get(jn, 0.0)
++            Tw[link] = world(j['parent']) @ j['T'] @ M
++            return Tw[link]
++        return world
++
++    def _jv(self, world, point, link):
++        """point(월드)에서 선속도 자코비안 3×7 (link의 조상 관절만)"""
++        Jv = np.zeros((3, 7))
++        p = self._path(link)
++        for k, jn in enumerate(self.arm):
++            if jn in p:
++                j = self.joints[jn]
++                T = world(j['parent']) @ j['T']
++                a = T[:3, :3] @ (j['axis'] / np.linalg.norm(j['axis']))
++                Jv[:, k] = np.cross(a, point - T[:3, 3])
++        return Jv
++
++    def gravity(self, q_arm):
++        world = self._fk(q_arm)
++        g = np.zeros(7)
++        for name, (m, Tc) in self.links.items():
++            if not (self._path(name) & set(self.arm)):
++                continue
++            pc = (world(name) @ Tc)[:3, 3]
++            g += self._jv(world, pc, name).T @ np.array([0, 0, m * G0])
++        return g
++
++    def hang_point(self, q_arm, offset=(0, 0, 0)):
++        world = self._fk(q_arm)
++        return (world(self.ee) @ np.r_[offset, 1.0])[:3]
++
++    def box_torque(self, q_arm, m_box, offset=(0, 0, 0)):
++        """end_effector 프레임 기준 offset[m] 점에 m_box[kg]을 매달았을 때 관절 토크 (끈으로 자유롭게 늘어뜨린 경우)"""
++        world = self._fk(q_arm)
++        p = (world(self.ee) @ np.r_[offset, 1.0])[:3]
++        return self._jv(world, p, self.ee).T @ np.array([0, 0, m_box * G0])
+diff --git a/mingi_control/impedance_node.py b/mingi_control/impedance_node.py
+index eb2f7b7..f9360e1 100644
+--- a/mingi_control/impedance_node.py
++++ b/mingi_control/impedance_node.py
+@@ -128,6 +128,14 @@ class ImpedanceNode(Node):
+         # 시뮬에서 넣으면 제어기가 손목을 실제보다 무겁게 봐 D가 커지고 발산(11/3 그리퍼 연 뒤 57 Hz 떨림)
+         d('armature', [0.0] * 7)
+         d('armature_real', [0.0, 0.0, 0.0, 0.0, 0.05, 0.05, 0.05])
++        # 11/16 마찰 보상 (기본 꺼짐 = 기존과 같음)
++        #  fric_ff: MR (11.32) 계획 궤적 피드포워드 τ = h̃(θ_d, θ̇_d)의 마찰 몫 = f_c·sgn(q̇_d) + b·q̇_d (MR 8.9.4 그림 8.13(c))
++        #  dgear:   MR (11.25)(11.26) ζ = (b + K_d)/(2√(K_p M)) — 관절 점성 b가 감쇠에 더해짐 → 작업공간 D_gear = J̄ᵀ diag(b) J̄ 만큼 D에서 뺌
++        #           (작업공간으로 옮기는 식은 MR에 그대로 없음: τ = −b q̇, q̇ = J̄ ẋ, F = J̄ᵀ τ 에서 유도 △)
++        d('fric_ff', False); d('dgear', False)
++        d('fric_c_r', [0.0] * 7); d('fric_c_l', [0.0] * 7)    # 쿨롱 [N·m] — 제어기가 "안다고 보는" 값 (플랜트 값과 다르게 줘서 민감도 시험 가능)
++        d('fric_b_r', [0.0] * 7); d('fric_b_l', [0.0] * 7)    # 점성 [N·m·s/rad]
++        d('fric_vel_eps', 1e-3)                               # [문서 밖] 계획 속도가 이보다 작으면 sgn = 0 (논문 식 (9) sgn(0)=0, 수치 떨림 방지) [rad/s]
+         d('limit_margin', 0.15)                       # [rad] 영공간 자세 목표를 가동 한계에서 이만큼 안쪽에 (≈ 9°)
+         d('D_safety', 0.5)
+         d('omega_max', 25.0)                          # [문서 #8] 축별 ωn = √(K/Λ) 상한 [rad/s] — 실측 루프·통신 지연 반영(가벼운 손목 회전 발산 방지)
+@@ -271,6 +279,10 @@ class ImpedanceNode(Node):
+             # [문서 #8] ωn ≤ ω_max → K_ii ≤ Λ_ii ω_max² (회전 포함). 설정 K보다 작아지면 그 축은 상한값 사용
+             K = np.diag(np.minimum(np.diag(K), np.diag(Lambda) * P('omega_max').item() ** 2))
+             D_ii = 2 * self.get_parameter('zeta').value * np.sqrt(np.clip(np.diag(Lambda) * np.diag(K), 0, None))
++            if self.get_parameter('dgear').value:                # 11/16: D_ctrl = 2ζ√(ΛK) − D_gear ≥ 0
++                Jbt = Lambda @ J @ M_inv                          # J̄ᵀ (아래 영공간 식과 같음)
++                D_gear = Jbt @ np.diag(P(f'fric_b_{a.side}')) @ Jbt.T
++                D_ii = np.clip(D_ii - np.diag(D_gear), 0.0, None)   # 음의 감쇠는 넣지 않음
+             # [문서 #8] 이산화 감쇠 상한 D < 2Λ/T — 실측 루프 주기 T(지연·저속 루프 반영)로 넘지 않게
+             self.T_loop = 0.98 * getattr(self, 'T_loop', 0.002) + 0.02 * dt if 0 < dt < 0.05 else getattr(self, 'T_loop', 0.002)
+             D = np.diag(np.minimum(D_ii, P('D_safety').item() * 2 * np.diag(Lambda) / self.T_loop))
+@@ -291,11 +303,17 @@ class ImpedanceNode(Node):
+             step = dt / max(self.get_parameter('weight_ramp').value, 1e-3)
+             a.m_ff_now += float(np.clip(a.m_ff - a.m_ff_now, -step * max(a.m_ff, a.m_ff_now, 1e-9), step * max(a.m_ff, a.m_ff_now, 1e-9)))
+             tau_ff = J[:3].T @ np.array([0.0, 0.0, a.m_ff_now * G / 2])
++            # 11/16 마찰 피드포워드: 계획 속도 q̇_d = J⁺ V_d (최소 노름) → f_c·sgn(q̇_d) + b·q̇_d. 정지 목표(V_d = 0)면 0
++            tau_fric = np.zeros(len(vi))
++            if self.get_parameter('fric_ff').value:
++                dq_d = np.linalg.pinv(J) @ Vd
++                sgn = np.where(np.abs(dq_d) > P('fric_vel_eps').item(), np.sign(dq_d), 0.0)
++                tau_fric = P(f'fric_c_{a.side}') * sgn + P(f'fric_b_{a.side}') * dq_d
+             # [문서 #2] τ_cmd = τ_task + g + τ_null (+ 피드포워드), 포화
+             if mode == 'gravity':
+                 tau_cmd = np.clip(g_full[vi], -P('tau_max'), P('tau_max'))     # [T12] g(q)만 → 팔이 떠 있어야 함
+             else:
+-                tau_cmd = np.clip(tau_task + g_full[vi] + tau_null + tau_ff, -P('tau_max'), P('tau_max'))
++                tau_cmd = np.clip(tau_task + g_full[vi] + tau_null + tau_ff + tau_fric, -P('tau_max'), P('tau_max'))
+             for k, idx in enumerate(a.cmd_idx):
+                 out[idx] = float(tau_cmd[k])
+             near = [k + 1 for k, i in enumerate(a.qi) if min(qa[k] - m.lowerPositionLimit[i], m.upperPositionLimit[i] - qa[k]) < 0.05]
+diff --git a/src/coop_carry_bringup/config/robots.yaml b/src/coop_carry_bringup/config/robots.yaml
+index ef9b25f..1d7fae0 100644
+--- a/src/coop_carry_bringup/config/robots.yaml
++++ b/src/coop_carry_bringup/config/robots.yaml
+@@ -28,7 +28,9 @@ robots:
+ # position: 현대 기본(위치 서보만) / effort: 토크 경로 + 물리 1 ms + 외력 시험 플러그인 + 박스
+ control_mode: effort
+ gripper_effort: 0.88               # 그리퍼 쥐는 토크 [N·m] = gain_design.py ⑨ (N ≥ 15.8 N, 가상일 τ = N·|dgap/dq|/2)
+-state_rate: 500                    # 시뮬 관절 상태·토크 루프 [Hz]. 게인은 실물 100 Hz 기준(gain_design ③⑦); 시뮬 플랜트는 armature가 없어 100 Hz면 이산 불안정 → 500 Hz에서 검증
++# 팔 관절 마찰 (11/16, effort 모드만): 비우면 마찰 0 (11/5 결과와 같은 조건). 값은 mingi_control/friction/friction_params.py 출력을 붙여 넣음
++joint_friction: {}
++state_rate: 500                   # 시뮬 관절 상태·토크 루프 [Hz]. 게인은 실물 100 Hz 기준(gain_design ③⑦); 시뮬 플랜트는 armature가 없어 100 Hz면 이산 불안정 → 500 Hz에서 검증
+ box:
+   robot: robot1
+   center_base: [0.55, 0.0, 0.85]   # robot1 base_link 기준 = 월드 원점 위
+diff --git a/src/coop_carry_bringup/coop_carry_bringup/model_factory.py b/src/coop_carry_bringup/coop_carry_bringup/model_factory.py
+index 304e6b9..5ed7812 100644
+--- a/src/coop_carry_bringup/coop_carry_bringup/model_factory.py
++++ b/src/coop_carry_bringup/coop_carry_bringup/model_factory.py
+@@ -34,6 +34,8 @@ def read_robots(path):
+         robot["control_mode"] = config.get("control_mode", "position")
+         robot["state_rate"] = int(config.get("state_rate", 100))
+         robot["gripper_effort"] = float(config.get("gripper_effort", 5.0))
++        # [문서 밖] 김민기 11/16: 팔 관절 마찰 {r|l: {friction: [7], damping: [7]}} — 비우면 기존과 같음(마찰 0)
++        robot["joint_friction"] = config.get("joint_friction") or {}
+         if not re.fullmatch(r"[a-zA-Z][a-zA-Z0-9_]*", robot["name"]):
+             raise ValueError(f"Invalid robot namespace: {robot['name']}")
+         for key in ("x", "y", "z", "yaw"):
+diff --git a/src/coop_carry_bringup/coop_carry_bringup/simulation.py b/src/coop_carry_bringup/coop_carry_bringup/simulation.py
+index d724289..b2c1b23 100644
+--- a/src/coop_carry_bringup/coop_carry_bringup/simulation.py
++++ b/src/coop_carry_bringup/coop_carry_bringup/simulation.py
+@@ -151,6 +151,18 @@ def _add_effort_path(physics, gazebo, actuator, robot):
+         # 쥐는 토크는 구동 관절(joint1)에만. mimic 관절(2·3·4)은 실물에선 강체 링크라 한계를 낮추면 손잡이에 밀려 접힘(11/5 확인)
+         if joint.get("name", "").startswith("gripper_") and joint.get("name", "").endswith("joint1") and joint.find("limit") is not None:
+             joint.find("limit").set("effort", str(robot.get("gripper_effort", 5.0)))
++    # 관절 마찰 (11/16): MR 8.9.4 그림 8.13(c) 쿨롱 + 점성. robots.yaml joint_friction → URDF <dynamics friction damping>
++    # → sdformat이 SDF <axis><dynamics>로 변환 → gz-physics dartsim이 DART 관절 마찰·감쇠로 적용 (물리 모델에만, 제어 모델 아님)
++    for side, values in robot.get("joint_friction", {}).items():
++        for i in range(7):
++            joint = physics.find(f"joint[@name='arm_{side}_joint{i + 1}']")
++            if joint is None:
++                continue
++            dynamics = joint.find("dynamics")
++            if dynamics is None:
++                dynamics = ET.SubElement(joint, "dynamics")
++            dynamics.set("friction", str(float(values["friction"][i])))
++            dynamics.set("damping", str(float(values["damping"][i])))
+     # 토크 명령 경로: /sim/<robot>/effort (Actuators.normalized = 관절 토크, NaN = 위치 서보 유지)
+     for key, value in {
+         "effort_topic": f"/sim/{name}/effort",
